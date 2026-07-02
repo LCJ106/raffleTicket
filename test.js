@@ -11,7 +11,8 @@
 // );
 console.log(currentPackage());
 console.log(currentActivity());
-app.launchPackage("com.steampy.app");
+gesture(120, [987.5, 95.5], [992, 98]);
+// app.launchPackage("com.steampy.app");
 
 
 

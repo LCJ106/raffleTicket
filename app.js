@@ -1,4 +1,5 @@
 importClass(android.provider.Settings);
+importClass(java.util.concurrent.atomic.AtomicReference);
 importClass(java.util.concurrent.locks.ReentrantLock);
 auto();
 if (!Settings.canDrawOverlays(context)) {
@@ -93,6 +94,7 @@ var isPaused = threads.atomic(0);
 var speedBtnIntc = threads.atomic(0);
 // var lockScreen = threads.lock();
 var lockScreen = new java.util.concurrent.locks.ReentrantLock();
+var latestWindowInfo = new java.util.concurrent.atomic.AtomicReference({ pkg: "", activity: "" });
 let enterTime = 0;         // 进入当前 App 的时间戳
 let lastRewardToastTime = 0; //奖励toast 的时间戳
 let actionTriggered = false; // 本次停留是否已触发过操作
@@ -114,6 +116,7 @@ const subActivity2 = "kj.b";
 const otherAppSleepTime = 15 * 1000;
 // 在其他app停留的最长时间
 const otherAppMaxTime = 20 * 1000;
+const jdApp = "com.jingdong.app.mall";
 
 
 var downX, downY, winX, winY, isDragging = false;
@@ -157,6 +160,10 @@ function onWindowStateChanged(event) {
 }
 
 auto.registerEvent("WINDOW_STATE_CHANGED", function (event) {
+    latestWindowInfo.set({
+        pkg: event.packageName || latestWindowInfo.get().pkg,
+        activity: event.className || latestWindowInfo.get().activity
+    });
     if (!running) {
         return;
     }
@@ -211,6 +218,18 @@ window.startBtn.on("click", function () {
     }
 
     running = true;
+    // windowInfoMonitorThread = threads.start(function () {
+    //     while (running) {
+    //         try {
+    //             let pkg = currentPackage();
+    //             let activity = currentActivity();
+    //             latestWindowInfo.set({ pkg: pkg || latestWindowInfo.get().pkg, activity: activity || latestWindowInfo.get().activity });
+    //         } catch (e) {
+    //             console.error("windowInfoMonitorThread error", e);
+    //         }
+    //         sleep(500);
+    //     }
+    // });
     window.startBtn.setEnabled(false);
     window.stopBtn.setEnabled(true);
     window.intervalInput.setEnabled(false);
@@ -226,7 +245,7 @@ window.startBtn.on("click", function () {
             if (!running) break;
             if (isPaused.get() === 1 || speedBtnIntc.get() === 1) {
                 sleep(1000);
-                console.log("滑动线程被关闭广告线程或者超时返回线程阻塞");
+                console.log("滑动线程被关闭广告线程或者计时线程阻塞");
                 continue;
             }
             lockScreen.lockInterruptibly();
@@ -256,9 +275,9 @@ window.startBtn.on("click", function () {
             }
 
             //已经跳转到其他app，不再检测按钮
-            if (!isSteamPy(currentPackage())) {
+            if (!isSteamPy(getCurrentPackageSafely())) {
                 console.log("已经跳转到其他app，不再检测按钮");
-                sleep(5000);
+                sleep(10000);
                 continue;
             }
 
@@ -364,44 +383,49 @@ window.startBtn.on("click", function () {
                 if (buyButton) {
                     console.log("检测到可点击广告按钮" + buyButton.text() + "，申请锁，正在点击...");
                     bounds = buyButton.bounds();
-                    x = bounds.centerX();
-                    y = bounds.centerY();
                 } else if (speedButton) {
                     // 识别不到中间的弹窗  使用固定位置
                     console.log("检测到speedButton按钮:" + speedButton.text() + "，申请锁，正在点击...");
-                    // x = 555;
-                    x = 800;
-                    y = 1460;
+                    // x = 800;
+                    // y = 1460;
                 } else if (continueBtn) {
                     console.log("检测到continueBtn按钮:" + continueBtn.text() + "，申请锁，正在点击...");
                     bounds = continueBtn.bounds();
-                    x = bounds.centerX();
-                    y = bounds.centerY();
                 } else {
                     sleep(1000);
                     let newClickAdsButton = className("android.widget.TextView")
                         .textMatches(/点击广告拿奖励/)
                         .findOnce();
-                    bounds = newClickAdsButton.bounds();
-                    x = bounds.centerX();
-                    y = bounds.centerY();
+                    bounds = newClickAdsButton.bounds();                  
                     // console.log("申请锁，正在点击...等待100ms后检测到广告的位置 点击坐标: " + newClickAdsButton.bounds().centerX()
                     // + ", " + newClickAdsButton.bounds().centerY());
                     // }
                     recycleView(newClickAdsButton);
                 }
+                if (bounds) {
+                    x = bounds.centerX();
+                    y = bounds.centerY();
+                }else{
+                    x = 800;
+                    y = 1460;
+                }
+                if(!isCoordinatesInScreen(x, y)){
+                        console.log("监控线程检测到点击坐标不在屏幕范围内，跳过点击");
+                        sleep(1000);
+                        continue;
+                    }
                 lockScreen.lockInterruptibly(); //申请锁
                 try {
                     console.log("监控线程获得锁");
                     gesture(120, [x, y], [x, y]);
                     sleep(100);
-                    if (currentPackage() === steampyPkg && bounds) {  // 没发生跳转，可能按钮在靠右边的位置
+                    if (getCurrentPackageSafely() === steampyPkg && bounds) {  // 没发生跳转，可能按钮在靠右边的位置
                         xOffset = bounds.width() / 3;
                         // x += 60;
                         x += xOffset;
                         click(x, y);
                         sleep(100);
-                        if (currentPackage() === steampyPkg) {
+                        if (getCurrentPackageSafely() === steampyPkg) {
                             yOffset = bounds.height() * 0.37;
                             y += yOffset;
                             click(x, y);
@@ -416,10 +440,11 @@ window.startBtn.on("click", function () {
                     }
                     // console.log("监控线程最终点击位置 点击坐标: " + x + ", " + y);
                     // 点击广告页的弹窗，页面没有跳转，所以需要进入下一次循环来继续识别按钮
-                    if (currentPackage() === steampyPkg) {
-                        // console.log("continue触发 观察是否会释放锁");
-                        continue;
-                    }
+                    // if (currentPackage() === steampyPkg) {
+                    //     // console.log("continue触发 观察是否会释放锁");
+                    //     continue;
+                    // }
+
                     //发生了跳转，是继续按钮，跳转后需要滑动屏幕，解除滑动线程的阻塞  
                     //其他场景是点击观看视频 后 在windowschanged中解除阻塞
                     // if (continueBtn) {
@@ -446,8 +471,8 @@ window.startBtn.on("click", function () {
                     recycleView(continueBtn);
                 }
                 console.log("监控线程最终点击位置 点击坐标: " + x + ", " + y);
-                sleep(1000); // 等待界面稳定
-                continue;
+                // sleep(1000); // 等待界面稳定
+                // continue;
             }
             sleep(1000);
         }
@@ -459,11 +484,12 @@ window.startBtn.on("click", function () {
             try {
                 if (isPaused.get() === 1) {
                     sleep(1000);
-                    console.log("监控线程被关闭广告线程阻塞");
+                    console.log("计时线程线程被关闭广告线程阻塞");
                     continue;
                 }
                 console.log("appTimeMonitorThread loop enter");
-                let pkg = currentPackage();
+                let pkg = getCurrentPackageSafely();
+                console.log("appTimeMonitorThread currentPackage after:", pkg);
                 // console.log("appTimeMonitorThread got currentPackage:", pkg);
                 // console.log("已停留在" + pkg);
                 // 如果包名为空（如锁屏、桌面切换中），忽略本次检测
@@ -492,12 +518,14 @@ window.startBtn.on("click", function () {
                         // sleep(100);//休眠100ms让滑动线程被speedBtnIntc阻塞
 
                         // 切回steampy
+                        console.log("lockScreen.lockInterruptibly()before");
                         lockScreen.lockInterruptibly();
+                        console.log("lockScreen.lockInterruptibly() after");
                         try {
                             app.launchPackage(steampyPkg);
                             sleep(100);
                             //特殊广告页，停在这里会接收不到toast，需要跳转
-                            if (currentActivity() === "com.qq.e.ads.ADActivity") {
+                            if (getCurrentActivitySafely() === "com.qq.e.ads.ADActivity") {
                                 console.log("尝试关闭京东广告页面")
                                 click(1020.5, 167);
                             }
@@ -508,15 +536,24 @@ window.startBtn.on("click", function () {
 
                     }
                 }
-                if (pkg === steampyPkg && !isSteamPyNotAdsActivity(currentActivity())) {
+                if (pkg === steampyPkg && !notSteamPyAdsActivity(getCurrentActivitySafely())) {
                     // 海南合创共响网络科技有限公司
+                    console.log("判断是否是快应用弹窗");
                     let quickApp = className("android.widget.TextView")
-                        .textMatches(/^海南合创共响网络科技有限公司.*|.*深圳市资洋网络.*/)
+                        .textMatches(/^海南合创共响网络科技有限公司.*|.*深圳.*有限公司$/)
                         .findOnce();
                     if (quickApp) {
                         sleep(10000);
                         console.log("点击退出快应用");
-                        click(163, 166);
+                        lockScreen.lockInterruptibly();
+                        try{
+                            click(163, 166);
+                        } finally {
+                            lockScreen.unlock();
+                        }
+                       
+                    }else{
+                        console.log("没检测到快应用弹窗");
                     }
                 }
             } catch (error) {
@@ -547,7 +584,7 @@ events.onToast(function (eventToast) {
                 isPaused.set(1);
                 try {
                     sleep(1000);
-                    let pkgAfterSleep = currentPackage();
+                    let pkgAfterSleep = getCurrentPackageSafely();
                     rewardToastCount++;
                     console.log("已接收到奖励toast，已休眠500ms确保阻塞其他进程，此时pkg: " + pkgAfterSleep + "奖励数：" + rewardToastCount
                         + "； 线程名：" + threads.currentThread().getName());
@@ -558,7 +595,7 @@ events.onToast(function (eventToast) {
                         try {
                             app.launchPackage(steampyPkg);
                             sleep(1000);
-                            if (currentPackage() !== steampyPkg) {
+                            if (getCurrentPackageSafely() !== steampyPkg) {
                                 console.log("二次跳转");
                                 app.launchPackage(steampyPkg);
                             }
@@ -587,15 +624,16 @@ function exitAds() {
 //     console.log("当前持有锁的线程: id=" + owner.getId() + ", name=" + owner.getName());
 //     console.log("该线程重入次数: " + lock.getHoldCount());
 // }
-    sleep(1000); // 等待界面稳定
-    let originActivity = currentActivity();
-    console.log(originActivity + "退出广告时的活动;" + currentPackage());
-    if (isSteamPyNotAdsActivity(originActivity)) {
+    sleep(100); // 等待界面稳定
+    let originActivity = getCurrentActivitySafely();
+    console.log(originActivity + "退出广告时的活动;" + getCurrentPackageSafely());
+    if (notSteamPyAdsActivity(originActivity)) {
         // console.log(originActivity+ "查看日志,发生重复退出广告");
         return;
     }
-    if (currentPackage() !== steampyPkg) {
+    if (getCurrentPackageSafely() !== steampyPkg) {
         console.log("exitAds()中再次跳转");
+        sleep(2000);
         app.launchPackage(steampyPkg);
     }
     console.log("已切回steampy，正在申请锁，exitAds()正在关闭广告界面...");
@@ -605,7 +643,7 @@ function exitAds() {
         let skipDisturbButton = className("android.widget.Button").text("坚持退出").findOnce();
         if (skipDisturbButton) {
             skipDisturbButton.click();
-            console.log("已点击坚持退出按钮，正在退出干扰弹窗" + "，当前活动: " + currentActivity());
+            console.log("已点击坚持退出按钮，正在退出干扰弹窗" + "，当前活动: " + getCurrentActivitySafely());
             recycleView(skipDisturbButton);
         }
         // 2. 有跳过按钮则点击跳过按钮
@@ -621,14 +659,14 @@ function exitAds() {
             click(x, y);
         } else {
             // 3. 尝试 点击右上角和左上角
-            click(990, 199);
-            console.log("已点击右上角坐标" + "，当前活动: " + currentActivity());
+            gesture(120, [987.5, 95.5], [992, 98]);
+            console.log("已点击右上角坐标" + "，当前活动: " + getCurrentActivitySafely());
             sleep(100);
-            if (!isSteamPyNotAdsActivity(currentActivity())) {
-                // if (currentActivity().endsWith("Portrait_Activity")) {
+            if (!notSteamPyAdsActivity(getCurrentActivitySafely())) {
+                // if (getCurrentActivitySafely().endsWith("Portrait_Activity")) {
                 // 点击右上角另一个位置的关闭按钮
                 // click(990, 95.5);
-                gesture(120, [987.5, 95.5], [992, 98]);
+                click(990, 199);
                 // 点击左上角关闭按钮
                 click(86, 176);
                 console.log("点击了(86, 176)" + "已点击左上角关闭按钮")
@@ -699,8 +737,8 @@ function stopScript() {
 }
 
 function swipeDown(distance) {
-    var x = device.width / 2;
-    var y1 = device.height * 0.7;
+    var x = deviceWidth / 2;
+    var y1 = deviceHeight * 0.7;
     var y2 = y1 - distance;
     swipe(x, y1, x, y2, 600);
 }
@@ -713,7 +751,7 @@ function recycleView(view) {
     }
 }
 
-function isSteamPyNotAdsActivity(activity) {
+function notSteamPyAdsActivity(activity) {
     if (activity === steampyActivity || activity === subActivity1 || activity === subActivity2) {
         return true;
     }
@@ -727,7 +765,31 @@ function isSteamPy(package) {
     return false;
 }
 
+function getCurrentPackageSafely() {
+    let info = latestWindowInfo.get();
+    if (info && info.pkg) {
+        return info.pkg;
+    }
+    try {
+        return currentPackage();
+    } catch (e) {
+        console.error("getCurrentPackageSafely failed", e);
+        return info ? info.pkg : "";
+    }
+}
 
+function getCurrentActivitySafely() {
+    let info = latestWindowInfo.get();
+    if (info && info.activity) {
+        return info.activity;
+    }
+    try {
+        return currentActivity();
+    } catch (e) {
+        console.error("getCurrentActivitySafely failed", e);
+        return info ? info.activity : "";
+    }
+}
 
 function getLockOwner(lock) {
     try {
@@ -738,6 +800,13 @@ function getLockOwner(lock) {
         console.error("获取锁持有者失败", e);
         return null;
     }
+}
+
+function isCoordinatesInScreen(x, y) {
+    if (x < 0 || x > deviceWidth || y < 0 || y > deviceHeight) {
+        return false;
+    }
+    return true;
 }
 
 let appRunningTimer = setInterval(() => { }, 1000);
