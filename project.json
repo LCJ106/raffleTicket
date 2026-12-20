@@ -1,0 +1,13 @@
+{
+  "name": "券助手",
+  "packageName": "com.lcj.raffleticket",
+  "versionName": "1.0.0",
+  "versionCode": 1,
+  "mainScriptFileName": "app.js",
+  "iconPath": "./icon.png",
+  "permissions": [
+    "android.permission.SYSTEM_ALERT_WINDOW",
+    "android.permission.INTERNET"
+  ],
+  "signatureScheme": "V1 + V2"
+}
